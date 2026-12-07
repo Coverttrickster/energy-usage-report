@@ -1,0 +1,8 @@
+{
+  "name": "energy-usage-report",
+  "private": true,
+  "description": "Browser report on a year of hourly utility usage for GitHub Pages.",
+  "scripts": {
+    "test": "node --test tests/intervals.test.cjs"
+  }
+}

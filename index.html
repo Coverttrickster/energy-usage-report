@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Energy Usage Report</title>
+  <meta name="description" content="A browser-based report on a year of hourly utility usage.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <a class="skip" href="#usage-heading">Skip to the usage chart</a>
+  <header class="site-header">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+        <rect width="48" height="48" rx="10" fill="currentColor"></rect>
+        <path d="M10 31 L17 24 L23 28 L30 15 L38 20" fill="none" stroke="#3dbeb4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>
+        <circle cx="30" cy="15" r="3.5" fill="#e0a045"></circle>
+      </svg>
+      <div>
+        <p class="kicker">Utility analytics · nothing is uploaded</p>
+        <h1>Energy Usage Report</h1>
+      </div>
+    </div>
+    <p class="lede">Upload a year of hourly utility intervals and see how the home uses energy across the year. The report starts with the data itself: a summary of the file and a chart of every hour.</p>
+  </header>
+
+  <main>
+    <div class="layout">
+      <section class="panel" aria-labelledby="input-heading">
+        <h2 id="input-heading"><span>01</span> Hourly intervals</h2>
+        <div class="dropzone" id="dropzone">
+          <svg class="dropzone-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 16V4m0 0-4 4m4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>
+          </svg>
+          <p class="dropzone-title">Drop an 8,760-hour CSV here</p>
+          <div class="row-actions dropzone-actions">
+            <label class="file-label">Choose a file
+              <input id="csvFile" type="file" accept=".csv,.txt,text/csv,text/plain">
+            </label>
+            <button type="button" id="loadSample">Load sample</button>
+            <a href="scenarios/sample-8760.csv" download>Download sample</a>
+          </div>
+        </div>
+        <p class="hint">One kWh value per hour, or a timestamp column plus a kWh column, with or without a header. Utility exports with a start time, a duration, and incoming usage work too. The file stays in your browser.</p>
+        <div id="loadMessages" aria-live="polite"></div>
+
+        <div id="summary" hidden>
+          <h3>Loaded file</h3>
+          <dl class="stats" id="summaryStats"></dl>
+        </div>
+      </section>
+
+      <figure class="chart-card" aria-labelledby="usage-heading">
+        <figcaption>
+          <div class="chart-title">
+            <h2 id="usage-heading">Hourly usage</h2>
+            <div class="chart-controls">
+              <label>Show
+                <select id="rangeSelect">
+                  <option value="all">Full year</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <p id="chartCaption">Upload a CSV to see every hour of the year.</p>
+        </figcaption>
+        <canvas id="usageChart" class="chart" width="640" height="340" tabindex="0" role="img" aria-label="Hourly usage chart">Hourly usage chart</canvas>
+        <p class="readout" id="chartReadout" aria-live="polite"></p>
+      </figure>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>Energy Usage Report is a static page. The report runs in your browser only. MIT License.</p>
+  </footer>
+  <noscript><p class="noscript">Enable JavaScript to read the CSV and draw the chart. The page has no server-side calculation.</p></noscript>
+  <script src="js/intervals.js"></script>
+  <script src="js/chart.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
