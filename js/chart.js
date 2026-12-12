@@ -1,11 +1,12 @@
 /*
- * Canvas chart of hourly usage for the Energy Usage Report. No dependencies.
+ * Canvas chart of net usage for the Energy Usage Report. No dependencies.
+ * Full year draws one bar per month, a month draws one bar per day, and a day draws one bar per hour.
+ * Each bar is the sum of the hourly net kWh in that interval. Positive is red and negative is green.
  * Colors are read from CSS variables so light and dark themes match.
  */
 const UsageChart = (function () {
   "use strict";
 
-  const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const MONTHS = EnergyIntervals.MONTH_SHORT;
 
   function cssVar(name) {
@@ -17,10 +18,10 @@ const UsageChart = (function () {
       ink: cssVar("--ink"),
       muted: cssVar("--muted"),
       line: cssVar("--line"),
-      solar: cssVar("--solar"),
-      battery: cssVar("--battery"),
-      load: cssVar("--load"),
-      grid: cssVar("--grid"),
+      netPositive: cssVar("--net-positive") || "#c23b32",
+      netNegative: cssVar("--net-negative") || "#1f7a45",
+      load: cssVar("--load") || "#24344d",
+      battery: cssVar("--battery") || "#0e6e68",
       paper: cssVar("--paper"),
       sans: cssVar("--sans") || "sans-serif",
     };
@@ -49,7 +50,7 @@ const UsageChart = (function () {
   }
 
   function formatTick(value, step) {
-    const digits = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
+    const digits = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3;
     return value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
   }
 
@@ -59,59 +60,62 @@ const UsageChart = (function () {
     return hour < 12 ? hour + "a" : hour - 12 + "p";
   }
 
-  function weekdayOf(time) {
-    return new Date(time.ms).getUTCDay();
+  function barsFor(data, view) {
+    const bucket = view.mode === "year" ? "month" : view.mode === "month" ? "day" : "hour";
+    return EnergyIntervals.aggregateNetUsage(data.values, data.times, view.start, view.end, bucket);
   }
 
-  // X-axis ticks for the visible hours: month starts for the year, day starts for a month, clock hours for a week or less.
-  function xTicks(data, start, end, plotW) {
-    const span = end - start;
-    const ticks = [];
-    if (span > 24 * 70) {
-      data.monthStarts.forEach((month) => {
-        if (month.index >= start && month.index < end) ticks.push({ index: month.index, label: MONTHS[month.monthIndex] });
-      });
-      // Center each month label in its stretch of hours, and thin the labels when a month is narrower than a label.
-      const labelStep = plotW / Math.max(1, ticks.length) < 34 ? 2 : 1;
-      ticks.forEach((tick, i) => {
-        const next = i + 1 < ticks.length ? ticks[i + 1].index : end;
-        tick.labelIndex = (Math.max(tick.index, start) + next) / 2;
-        tick.boundary = tick.index > start;
-        if (i % labelStep !== 0) tick.label = "";
-      });
-      return ticks;
-    }
-    if (span > 24 * 3) {
-      const weeklyTicks = plotW / (span / 24) < 30;
-      for (let i = start; i < end; i++) {
-        const time = data.times[i];
-        if (time.hour !== 0 && i !== start) continue;
-        if (weeklyTicks && weekdayOf(time) !== 1 && i !== start) continue;
-        ticks.push({ index: i, labelIndex: i + 12, label: MONTHS[time.monthIndex] + " " + time.day, boundary: i > start });
-      }
-      return ticks;
-    }
-    const hourStep = span > 24 * 1.5 ? 6 : span > 30 ? 3 : 1;
-    for (let i = start; i < end; i++) {
-      const time = data.times[i];
-      if (time.hour % hourStep !== 0) continue;
-      const dayStart = time.hour === 0;
-      const label = dayStart && span > 24 ? WEEKDAY_SHORT[weekdayOf(time)] + " " + time.day : hourLabel(time.hour);
-      ticks.push({ index: i, labelIndex: i, label, boundary: dayStart && i > start });
-    }
-    return ticks;
+  function yScale(bars) {
+    let maxValue = 0;
+    let minValue = 0;
+    bars.forEach((bar) => {
+      if (bar.value > maxValue) maxValue = bar.value;
+      if (bar.value < minValue) minValue = bar.value;
+    });
+    const paddedMax = maxValue > 0 ? maxValue * 1.08 : 0;
+    const paddedMin = minValue < 0 ? minValue * 1.08 : 0;
+    const step = niceStep(Math.max(paddedMax - paddedMin, 0.001), 4);
+    let yMax = maxValue > 0 ? Math.ceil(paddedMax / step) * step : 0;
+    let yMin = minValue < 0 ? Math.floor(paddedMin / step) * step : 0;
+    if (yMax <= yMin) yMax = yMin + step;
+    return { yMin, yMax, step };
   }
 
-  // Draws the visible hours [start, end) and returns the plot geometry so the app can map pointer positions to hours.
+  function axisLabel(bar, index, count, mode, slot) {
+    if (mode === "year") {
+      if (slot >= 26) return MONTHS[bar.time.monthIndex];
+      const last = count - 1;
+      // Keep the first and last month, and drop the neighbor of December when the labels would touch.
+      if (index === last) return MONTHS[bar.time.monthIndex];
+      if (last % 2 !== 0 && index === last - 1) return "";
+      if (index % 2 !== 0) return "";
+      return MONTHS[bar.time.monthIndex];
+    }
+    if (mode === "month") {
+      const day = bar.time.day;
+      const step = slot >= 18 ? 1 : slot >= 10 ? 2 : 5;
+      // Day 1 is labeled when the next labeled day is far enough away that the two do not collide.
+      if (day % step === 0 || (day === 1 && step > 2)) return String(day);
+      return "";
+    }
+    const step = slot >= 26 ? 1 : slot >= 16 ? 2 : slot >= 11 ? 3 : 6;
+    if (index !== 0 && bar.time.hour % step !== 0) return "";
+    return hourLabel(bar.time.hour);
+  }
+
+  function barSign(value) {
+    if (value > 1e-6) return 1;
+    if (value < -1e-6) return -1;
+    return 0;
+  }
+
+  // Draws the current mode and returns the plot geometry so the app can map pointer positions to bars.
   function draw(canvas, data, view) {
     const surface = setup(canvas);
     if (!surface) return null;
     const { ctx, width, height } = surface;
     const colors = palette();
     ctx.clearRect(0, 0, width, height);
-    const pad = { left: 52, right: 14, top: 14, bottom: 30 };
-    const plotW = width - pad.left - pad.right;
-    const plotH = height - pad.top - pad.bottom;
 
     if (!data) {
       ctx.fillStyle = colors.muted;
@@ -122,26 +126,27 @@ const UsageChart = (function () {
       return null;
     }
 
-    const start = view.start;
-    const end = view.end;
-    let maxValue = 0;
-    let minValue = 0;
-    for (let i = start; i < end; i++) {
-      if (data.values[i] > maxValue) maxValue = data.values[i];
-      if (data.values[i] < minValue) minValue = data.values[i];
-    }
-    const step = niceStep(Math.max(maxValue - minValue, 0.001), 4);
-    const yMax = Math.ceil((maxValue + step * 0.05) / step) * step || step;
-    const yMin = minValue < 0 ? Math.floor(minValue / step) * step : 0;
-
-    const xAt = (index) => pad.left + ((index - start) / Math.max(1, end - start - 1)) * plotW;
-    const yAt = (value) => pad.top + (1 - (value - yMin) / (yMax - yMin)) * plotH;
-
+    const bars = barsFor(data, view);
+    const scale = yScale(bars);
     ctx.font = "12px " + colors.sans;
+    const yTicks = [];
+    const tickCount = Math.max(1, Math.round((scale.yMax - scale.yMin) / scale.step));
+    for (let i = 0; i <= tickCount; i++) yTicks.push(scale.yMin + i * scale.step);
+    let widest = 0;
+    yTicks.forEach((value) => {
+      widest = Math.max(widest, ctx.measureText(formatTick(value, scale.step)).width);
+    });
+
+    const pad = { left: Math.max(48, Math.ceil(widest) + 14), right: 14, top: 16, bottom: 32 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const yAt = (value) => pad.top + (1 - (value - scale.yMin) / (scale.yMax - scale.yMin)) * plotH;
+    const slot = plotW / Math.max(1, bars.length);
+
     ctx.lineWidth = 1;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (let value = yMin; value <= yMax + step / 2; value += step) {
+    yTicks.forEach((value) => {
       const y = yAt(value);
       ctx.strokeStyle = colors.line;
       ctx.beginPath();
@@ -149,101 +154,189 @@ const UsageChart = (function () {
       ctx.lineTo(pad.left + plotW, y);
       ctx.stroke();
       ctx.fillStyle = colors.muted;
-      ctx.fillText(formatTick(value, step), pad.left - 8, y);
-    }
+      ctx.fillText(formatTick(value, scale.step), pad.left - 8, y);
+    });
 
-    const ticks = xTicks(data, start, end, plotW);
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    ticks.forEach((tick) => {
-      if (tick.boundary) {
-        ctx.strokeStyle = colors.line;
-        ctx.beginPath();
-        ctx.moveTo(xAt(tick.index), pad.top);
-        ctx.lineTo(xAt(tick.index), pad.top + plotH);
-        ctx.stroke();
-      }
+    bars.forEach((bar, i) => {
+      const label = axisLabel(bar, i, bars.length, view.mode, slot);
+      if (!label) return;
       ctx.fillStyle = colors.muted;
-      ctx.fillText(tick.label, Math.min(Math.max(xAt(tick.labelIndex), pad.left + 10), pad.left + plotW - 10), pad.top + plotH + 8);
+      ctx.fillText(label, pad.left + (i + 0.5) * slot, pad.top + plotH + 8);
     });
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(pad.left, pad.top - 4, plotW, plotH + 4);
+    ctx.rect(pad.left, pad.top, plotW, plotH);
     ctx.clip();
 
+    const gap = Math.min(12, slot * (view.mode === "year" ? 0.28 : 0.22));
+    const barW = Math.max(1, slot - gap);
     const zeroY = yAt(0);
-    ctx.beginPath();
-    for (let i = start; i < end; i++) {
-      const x = xAt(i);
-      const y = yAt(data.values[i]);
-      if (i === start) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.lineTo(xAt(end - 1), zeroY);
-    ctx.lineTo(xAt(start), zeroY);
-    ctx.closePath();
-    ctx.fillStyle = colors.load;
-    ctx.globalAlpha = end - start > 24 * 70 ? 0.08 : 0.16;
-    ctx.fill();
-    ctx.globalAlpha = 1;
+    bars.forEach((bar, i) => {
+      const x = pad.left + (i + 0.5) * slot - barW / 2;
+      const sign = barSign(bar.value);
+      let top = zeroY;
+      let barH = 2;
+      if (sign === 0) {
+        top = zeroY - 1;
+      } else {
+        const y = yAt(bar.value);
+        barH = Math.max(2, Math.abs(y - zeroY));
+        top = sign > 0 ? zeroY - barH : zeroY;
+      }
+      ctx.fillStyle = sign > 0 ? colors.netPositive : sign < 0 ? colors.netNegative : colors.line;
+      ctx.fillRect(x, top, barW, barH);
+      if (i === view.hoverIndex) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = colors.ink;
+        ctx.strokeRect(x + 0.75, top + 0.75, Math.max(0, barW - 1.5), Math.max(0, barH - 1.5));
+      }
+    });
 
+    ctx.strokeStyle = colors.ink;
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let i = start; i < end; i++) {
-      const x = xAt(i);
-      const y = yAt(data.values[i]);
-      if (i === start) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.strokeStyle = colors.load;
-    ctx.lineWidth = end - start > 24 * 70 ? 0.8 : 1.6;
+    ctx.moveTo(pad.left, zeroY);
+    ctx.lineTo(pad.left + plotW, zeroY);
     ctx.stroke();
-
-    if (data.summary.peakIndex >= start && data.summary.peakIndex < end) {
-      const peak = data.summary.peakIndex;
-      ctx.beginPath();
-      ctx.arc(xAt(peak), yAt(data.values[peak]), 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = colors.solar;
-      ctx.fill();
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = colors.paper;
-      ctx.stroke();
-    }
-
-    if (view.hoverIndex != null && view.hoverIndex >= start && view.hoverIndex < end) {
-      const x = xAt(view.hoverIndex);
-      ctx.strokeStyle = colors.muted;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(x, pad.top);
-      ctx.lineTo(x, pad.top + plotH);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.arc(x, yAt(data.values[view.hoverIndex]), 4, 0, Math.PI * 2);
-      ctx.fillStyle = colors.battery;
-      ctx.fill();
-    }
-
-    if (view.brushStart != null && view.brushEnd != null) {
-      const x1 = xAt(Math.min(view.brushStart, view.brushEnd));
-      const x2 = xAt(Math.max(view.brushStart, view.brushEnd));
-      ctx.fillStyle = colors.battery;
-      ctx.globalAlpha = 0.14;
-      ctx.fillRect(x1, pad.top, Math.max(1, x2 - x1), plotH);
-      ctx.globalAlpha = 1;
-    }
     ctx.restore();
 
-    return { pad, plotW, plotH, start, end };
+    return { pad, plotW, plotH, bars };
+  }
+
+  // Weekday averages are bars. Weekend averages are a line on the same hours.
+  function drawProfile(canvas, profile, hoverIndex) {
+    const surface = setup(canvas);
+    if (!surface) return null;
+    const { ctx, width, height } = surface;
+    const colors = palette();
+    ctx.clearRect(0, 0, width, height);
+
+    if (!profile || !profile.weekday || profile.weekday.length !== 24 || !profile.weekend || profile.weekend.length !== 24) {
+      ctx.fillStyle = colors.muted;
+      ctx.font = "15px " + colors.sans;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("No intervals loaded yet.", width / 2, height / 2);
+      return null;
+    }
+
+    const bars = [];
+    const scaleBars = [];
+    for (let hour = 0; hour < 24; hour++) {
+      bars.push({ value: profile.weekday[hour], weekend: profile.weekend[hour], hour: hour });
+      scaleBars.push({ value: profile.weekday[hour] });
+      scaleBars.push({ value: profile.weekend[hour] });
+    }
+    const scale = yScale(scaleBars);
+    ctx.font = "12px " + colors.sans;
+    const yTicks = [];
+    const tickCount = Math.max(1, Math.round((scale.yMax - scale.yMin) / scale.step));
+    for (let i = 0; i <= tickCount; i++) yTicks.push(scale.yMin + i * scale.step);
+    let widest = 0;
+    yTicks.forEach((value) => {
+      widest = Math.max(widest, ctx.measureText(formatTick(value, scale.step)).width);
+    });
+
+    const pad = { left: Math.max(48, Math.ceil(widest) + 14), right: 14, top: 16, bottom: 32 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+    const yAt = (value) => pad.top + (1 - (value - scale.yMin) / (scale.yMax - scale.yMin)) * plotH;
+    const slot = plotW / 24;
+
+    ctx.lineWidth = 1;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    yTicks.forEach((value) => {
+      const y = yAt(value);
+      ctx.strokeStyle = colors.line;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.stroke();
+      ctx.fillStyle = colors.muted;
+      ctx.fillText(formatTick(value, scale.step), pad.left - 8, y);
+    });
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    bars.forEach((bar, hour) => {
+      if (hour % 3 !== 0) return;
+      ctx.fillStyle = colors.muted;
+      ctx.fillText(hourLabel(hour), pad.left + (hour + 0.5) * slot, pad.top + plotH + 8);
+    });
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.left, pad.top, plotW, plotH);
+    ctx.clip();
+
+    const gap = Math.min(8, slot * 0.28);
+    const barW = Math.max(1, slot - gap);
+    const zeroY = yAt(0);
+    bars.forEach((bar, hour) => {
+      const x = pad.left + (hour + 0.5) * slot - barW / 2;
+      const sign = barSign(bar.value);
+      let top = zeroY;
+      let barH = 2;
+      if (sign === 0) {
+        top = zeroY - 1;
+      } else {
+        const y = yAt(bar.value);
+        barH = Math.max(2, Math.abs(y - zeroY));
+        top = sign > 0 ? zeroY - barH : zeroY;
+      }
+      ctx.fillStyle = colors.load;
+      ctx.fillRect(x, top, barW, barH);
+      if (hour === hoverIndex) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = colors.ink;
+        ctx.strokeRect(x + 0.75, top + 0.75, Math.max(0, barW - 1.5), Math.max(0, barH - 1.5));
+      }
+    });
+
+    ctx.beginPath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = colors.battery;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    bars.forEach((bar, hour) => {
+      const x = pad.left + (hour + 0.5) * slot;
+      const y = yAt(bar.weekend);
+      if (hour === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    if (hoverIndex != null && hoverIndex >= 0 && hoverIndex < 24) {
+      const x = pad.left + (hoverIndex + 0.5) * slot;
+      const y = yAt(bars[hoverIndex].weekend);
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = colors.battery;
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = colors.ink;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, zeroY);
+    ctx.lineTo(pad.left + plotW, zeroY);
+    ctx.stroke();
+    ctx.restore();
+
+    return { pad, plotW, plotH, bars };
   }
 
   function indexAtX(geometry, x) {
-    if (!geometry) return null;
-    const { pad, plotW, start, end } = geometry;
-    const clamped = Math.min(Math.max(x, pad.left), pad.left + plotW);
-    return Math.round(start + ((clamped - pad.left) / plotW) * (end - start - 1));
+    if (!geometry || !geometry.bars.length) return null;
+    const { pad, plotW, bars } = geometry;
+    if (x < pad.left || x > pad.left + plotW) return null;
+    const index = Math.floor(((x - pad.left) / plotW) * bars.length);
+    return Math.min(Math.max(index, 0), bars.length - 1);
   }
 
-  return { draw, indexAtX };
+  return { draw, drawProfile, indexAtX };
 })();

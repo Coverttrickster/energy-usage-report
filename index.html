@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
-  <a class="skip" href="#usage-heading">Skip to the usage chart</a>
+  <a class="skip" href="#usage-heading">Skip to the net usage chart</a>
   <header class="site-header">
     <div class="brand">
       <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
@@ -23,7 +23,7 @@
         <h1>Energy Usage Report</h1>
       </div>
     </div>
-    <p class="lede">Upload a year of hourly utility intervals and see how the home uses energy across the year. The report starts with the data itself: a summary of the file and a chart of every hour.</p>
+    <p class="lede">Upload a year of hourly utility intervals and see how the home uses energy across the year. The report charts net usage, then reads the daily shape, checks for solar, and flags hours that run well above normal.</p>
   </header>
 
   <main>
@@ -56,8 +56,15 @@
       <figure class="chart-card" aria-labelledby="usage-heading">
         <figcaption>
           <div class="chart-title">
-            <h2 id="usage-heading">Hourly usage</h2>
+            <div class="chart-heading">
+              <h2 id="usage-heading">Net usage</h2>
+              <ul class="legend" aria-label="Chart colors">
+                <li><span class="swatch swatch-positive" aria-hidden="true"></span>Net positive</li>
+                <li><span class="swatch swatch-negative" aria-hidden="true"></span>Net negative</li>
+              </ul>
+            </div>
             <div class="chart-controls">
+              <button type="button" id="chartBack" hidden>Back to year</button>
               <label>Show
                 <select id="rangeSelect">
                   <option value="all">Full year</option>
@@ -65,12 +72,46 @@
               </label>
             </div>
           </div>
-          <p id="chartCaption">Upload a CSV to see every hour of the year.</p>
+          <p id="chartCaption">Upload a CSV to see net usage across the year.</p>
         </figcaption>
-        <canvas id="usageChart" class="chart" width="640" height="340" tabindex="0" role="img" aria-label="Hourly usage chart">Hourly usage chart</canvas>
+        <canvas id="usageChart" class="chart" width="640" height="340" tabindex="0" role="img" aria-label="Net usage chart" aria-describedby="chartCaption chartReadout">Net usage chart</canvas>
         <p class="readout" id="chartReadout" aria-live="polite"></p>
       </figure>
     </div>
+
+    <section class="panel report-section" id="analysis" hidden aria-labelledby="analysis-heading">
+      <h2 id="analysis-heading"><span>02</span> Energy usage</h2>
+      <div class="narrative" id="analysisNarrative"></div>
+      <dl class="stats" id="analysisStats"></dl>
+
+      <div class="analysis-grid">
+        <figure class="subcard" aria-labelledby="profile-heading">
+          <figcaption>
+            <h3 id="profile-heading">Daily shape</h3>
+            <ul class="legend" aria-label="Daily shape colors">
+              <li><span class="swatch swatch-weekday" aria-hidden="true"></span>Weekday</li>
+              <li><span class="swatch swatch-weekend" aria-hidden="true"></span>Weekend</li>
+            </ul>
+            <p id="profileCaption"></p>
+          </figcaption>
+          <canvas id="profileChart" class="chart profile-chart" width="640" height="240" tabindex="0" role="img" aria-label="Average use by hour of day" aria-describedby="profileCaption profileReadout">Average use by hour of day</canvas>
+          <p class="readout" id="profileReadout" aria-live="polite"></p>
+        </figure>
+
+        <div class="subcard">
+          <h3>Solar</h3>
+          <p class="verdict-row"><span id="solarVerdict" class="verdict">Unlikely</span></p>
+          <div id="solarText"></div>
+        </div>
+      </div>
+
+      <div class="spikes">
+        <h3>Spikes above normal</h3>
+        <p class="hint">A spike is an hour well above the usual value for that same hour of the week. Back-to-back spike hours count as one run. The possible cause is estimated from the length of the run, how high it is, and the hour it starts. A load added on top of an hour that is already high is harder to see, because the comparison is against the usual total.</p>
+        <p id="spikeSummary"></p>
+        <ol class="spike-list" id="spikeList"></ol>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
@@ -78,6 +119,7 @@
   </footer>
   <noscript><p class="noscript">Enable JavaScript to read the CSV and draw the chart. The page has no server-side calculation.</p></noscript>
   <script src="js/intervals.js"></script>
+  <script src="js/analysis.js"></script>
   <script src="js/chart.js"></script>
   <script src="js/app.js"></script>
 </body>

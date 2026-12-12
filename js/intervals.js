@@ -169,6 +169,34 @@
     return starts;
   }
 
+  function sameNetBucket(a, b, bucket) {
+    if (a.year !== b.year || a.monthIndex !== b.monthIndex) return false;
+    if (bucket === "day" && a.day !== b.day) return false;
+    return true;
+  }
+
+  // Sums hourly net kWh for the chart. bucket is "month", "day", or "hour".
+  // start is inclusive and end is exclusive. Each bar covers hours [start, end) and its value is their sum.
+  function aggregateNetUsage(values, times, start, end, bucket) {
+    const bars = [];
+    const first = Math.max(0, start);
+    const last = Math.min(end, values.length);
+    if (first >= last) return bars;
+    if (bucket !== "month" && bucket !== "day") {
+      for (let i = first; i < last; i++) bars.push({ start: i, end: i + 1, value: values[i], time: times[i] });
+      return bars;
+    }
+    let barStart = first;
+    for (let i = first + 1; i <= last; i++) {
+      if (i !== last && sameNetBucket(times[i - 1], times[i], bucket)) continue;
+      let value = 0;
+      for (let j = barStart; j < i; j++) value += values[j];
+      bars.push({ start: barStart, end: i, value: value, time: times[barStart] });
+      barStart = i;
+    }
+    return bars;
+  }
+
   function parseIntervalsCsv(text) {
     const lines = String(text || "").replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
     const rows = [];
@@ -372,5 +400,5 @@
     return "timestamp,kwh\n" + rows.join("\n") + "\n";
   }
 
-  return { parseIntervalsCsv, sampleIntervals, sampleCsv, formatTime, MONTH_SHORT, MONTH_NAMES };
+  return { parseIntervalsCsv, aggregateNetUsage, sampleIntervals, sampleCsv, formatTime, MONTH_SHORT, MONTH_NAMES };
 });

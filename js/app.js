@@ -1,11 +1,12 @@
 /*
- * Page wiring for the Energy Usage Report: CSV upload, the loaded-file summary, and the usage chart.
+ * Page wiring for the Energy Usage Report: CSV upload, the loaded-file summary, the net usage chart,
+ * and the usage analysis. The chart has three modes: the full year (one summed month per bar), a month
+ * (one summed day per bar), and a day (one hour per bar).
  */
 (function () {
   "use strict";
 
   const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const MIN_ZOOM_HOURS = 6;
 
   const elements = {
     dropzone: document.getElementById("dropzone"),
@@ -15,25 +16,73 @@
     summary: document.getElementById("summary"),
     summaryStats: document.getElementById("summaryStats"),
     rangeSelect: document.getElementById("rangeSelect"),
+    chartBack: document.getElementById("chartBack"),
     chart: document.getElementById("usageChart"),
     chartCaption: document.getElementById("chartCaption"),
     chartReadout: document.getElementById("chartReadout"),
+    analysis: document.getElementById("analysis"),
+    analysisNarrative: document.getElementById("analysisNarrative"),
+    analysisStats: document.getElementById("analysisStats"),
+    profileCaption: document.getElementById("profileCaption"),
+    profileChart: document.getElementById("profileChart"),
+    profileReadout: document.getElementById("profileReadout"),
+    solarVerdict: document.getElementById("solarVerdict"),
+    solarText: document.getElementById("solarText"),
+    spikeSummary: document.getElementById("spikeSummary"),
+    spikeList: document.getElementById("spikeList"),
   };
 
   let data = null;
   let fileName = "";
   let ranges = [{ start: 0, end: 0, label: "Full year" }];
-  let view = { start: 0, end: 0, hoverIndex: null, brushStart: null, brushEnd: null };
+  let dayOption = null;
+  let view = { mode: "year", start: 0, end: 0, hoverIndex: null };
   let geometry = null;
-  let dragStartX = null;
+  let analysis = null;
+  let profileGeometry = null;
+  let profileHover = null;
 
   function formatKwh(value, digits) {
     return value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }) + " kWh";
   }
 
+  function netPhrase(value) {
+    if (value > 1e-6) return "net positive";
+    if (value < -1e-6) return "net negative";
+    return "net zero";
+  }
+
+  function formatNetKwh(value) {
+    const abs = Math.abs(value);
+    const shown = abs < 1e-9 ? 0 : value;
+    let digits = 2;
+    if (view.mode === "day") digits = 3;
+    else if (abs >= 100) digits = 0;
+    else if (abs >= 10) digits = 1;
+    return formatKwh(shown, digits) + ", " + netPhrase(value);
+  }
+
   function formatHour(time, withWeekday) {
     const weekday = withWeekday ? WEEKDAY_SHORT[new Date(time.ms).getUTCDay()] + " " : "";
     return weekday + EnergyIntervals.formatTime(time);
+  }
+
+  function monthName(index) {
+    const time = data.times[index];
+    const year = data.hasTimestamps ? " " + time.year : "";
+    return EnergyIntervals.MONTH_NAMES[time.monthIndex] + year;
+  }
+
+  function dayName(index) {
+    const time = data.times[index];
+    const year = data.hasTimestamps ? ", " + time.year : "";
+    return EnergyIntervals.MONTH_NAMES[time.monthIndex] + " " + time.day + year;
+  }
+
+  function formatDay(time) {
+    const weekday = WEEKDAY_SHORT[new Date(time.ms).getUTCDay()];
+    const year = data.hasTimestamps ? ", " + time.year : "";
+    return weekday + " " + EnergyIntervals.MONTH_SHORT[time.monthIndex] + " " + time.day + year;
   }
 
   function showMessages(items) {
@@ -92,44 +141,209 @@
       option.textContent = range.label;
       elements.rangeSelect.appendChild(option);
     });
-    const zoomOption = document.createElement("option");
-    zoomOption.value = "zoom";
-    zoomOption.textContent = "Custom zoom";
-    zoomOption.hidden = true;
-    elements.rangeSelect.appendChild(zoomOption);
+    dayOption = document.createElement("option");
+    dayOption.value = "day";
+    dayOption.hidden = true;
+    dayOption.textContent = "Day";
+    elements.rangeSelect.appendChild(dayOption);
   }
 
-  function setView(start, end, selectValue) {
+  function parentMonthIndex() {
+    return ranges.findIndex((range, index) => index > 0 && range.start <= view.start && view.end <= range.end);
+  }
+
+  function updateBackButton() {
+    if (!data || view.mode === "year") {
+      elements.chartBack.hidden = true;
+      return;
+    }
+    elements.chartBack.hidden = false;
+    if (view.mode === "month") {
+      elements.chartBack.textContent = "Back to year";
+      return;
+    }
+    const month = ranges[parentMonthIndex()];
+    elements.chartBack.textContent = "Back to " + (month ? month.label : "month");
+  }
+
+  function setView(mode, start, end, selectValue) {
+    view.mode = mode;
     view.start = start;
     view.end = end;
     view.hoverIndex = null;
+    if (selectValue === "day" && dayOption) dayOption.hidden = false;
     elements.rangeSelect.value = selectValue;
+    if (selectValue !== "day" && dayOption) dayOption.hidden = true;
     renderChart();
+  }
+
+  function showYear() {
+    if (!data) return;
+    setView("year", 0, data.count, "0");
+  }
+
+  function showMonth(index) {
+    const range = ranges[index];
+    setView("month", range.start, range.end, String(index));
+  }
+
+  function showDay(start, end) {
+    dayOption.textContent = dayName(start);
+    setView("day", start, end, "day");
+  }
+
+  function goUp() {
+    if (!data || view.mode === "year") return;
+    if (view.mode === "day") {
+      const index = parentMonthIndex();
+      if (index > 0) showMonth(index);
+      else showYear();
+      return;
+    }
+    showYear();
+  }
+
+  function drill(index) {
+    if (!geometry || index == null || index < 0) return;
+    const bar = geometry.bars[index];
+    if (!bar) return;
+    if (view.mode === "year") {
+      const month = ranges.findIndex((range, i) => i > 0 && range.start === bar.start && range.end === bar.end);
+      if (month > 0) showMonth(month);
+    } else if (view.mode === "month") {
+      showDay(bar.start, bar.end);
+    }
+  }
+
+  function netOf(bars) {
+    let net = 0;
+    for (let i = 0; i < bars.length; i++) net += bars[i].value;
+    return net;
+  }
+
+  function describeBar(bar) {
+    const value = formatNetKwh(bar.value);
+    if (view.mode === "year") {
+      const year = data.hasTimestamps ? " " + bar.time.year : "";
+      return EnergyIntervals.MONTH_NAMES[bar.time.monthIndex] + year + ": " + value;
+    }
+    if (view.mode === "month") return formatDay(bar.time) + ": " + value;
+    return formatHour(bar.time, true) + ": " + value;
   }
 
   function renderChart() {
     geometry = UsageChart.draw(elements.chart, data, view);
+    updateBackButton();
+    elements.chart.style.cursor = data && view.mode !== "day" ? "pointer" : "default";
     if (!data) {
-      elements.chartCaption.textContent = "Upload a CSV to see every hour of the year.";
+      elements.chartCaption.textContent = "Upload a CSV to see net usage across the year.";
       elements.chartReadout.textContent = "";
+      elements.chart.setAttribute("aria-label", "Net usage chart");
       return;
     }
-    const hours = view.end - view.start;
-    const from = formatHour(data.times[view.start], false);
-    const through = formatHour(data.times[view.end - 1], false);
-    elements.chartCaption.textContent = hours.toLocaleString("en-US") + " hours, " + from + " through " + through + ". The orange dot is the peak hour of the year. Drag across the chart to zoom in, or double-click to go back to the full year.";
-    elements.chart.setAttribute("aria-label", "Hourly usage, " + hours.toLocaleString("en-US") + " hours from " + from + " through " + through + ".");
-    if (view.hoverIndex == null) {
-      elements.chartReadout.textContent = "Point at the chart to read an hour.";
+    const bars = geometry ? geometry.bars : [];
+    const netText = formatNetKwh(netOf(bars));
+    if (view.mode === "year") {
+      elements.chartCaption.textContent = bars.length + " months, " + netText + ". Each bar sums the hours in that month. Click a month to see its days.";
+      elements.chart.setAttribute("aria-label", "Net usage by month, " + netText + " for the year.");
+    } else if (view.mode === "month") {
+      const name = monthName(view.start);
+      elements.chartCaption.textContent = name + ", " + bars.length + " days, " + netText + ". Each bar sums the hours in that day. Click a day to see its hours.";
+      elements.chart.setAttribute("aria-label", "Net usage by day for " + name + ", " + netText + ".");
     } else {
-      elements.chartReadout.textContent = formatHour(data.times[view.hoverIndex], true) + ": " + formatKwh(data.values[view.hoverIndex], 3);
+      const name = dayName(view.start);
+      elements.chartCaption.textContent = name + ", " + bars.length + " hours, " + netText + ". Each bar is the net usage of that hour.";
+      elements.chart.setAttribute("aria-label", "Net usage by hour on " + name + ", " + netText + ".");
     }
+    if (view.hoverIndex == null || !geometry || !geometry.bars[view.hoverIndex]) {
+      const hint = view.mode === "year" ? "Point at a month to read its net usage."
+        : view.mode === "month" ? "Point at a day to read its net usage."
+        : "Point at an hour to read its net usage.";
+      elements.chartReadout.textContent = hint;
+    } else {
+      elements.chartReadout.textContent = describeBar(geometry.bars[view.hoverIndex]);
+    }
+  }
+
+  function fillParagraphs(container, paragraphs) {
+    container.replaceChildren();
+    paragraphs.forEach((text) => {
+      const paragraph = document.createElement("p");
+      paragraph.textContent = text;
+      container.appendChild(paragraph);
+    });
+  }
+
+  function fillStats(container, stats) {
+    container.replaceChildren();
+    stats.forEach((stat) => {
+      const wrapper = document.createElement("div");
+      const term = document.createElement("dt");
+      term.textContent = stat.label;
+      const detail = document.createElement("dd");
+      detail.textContent = stat.value;
+      wrapper.append(term, detail);
+      container.appendChild(wrapper);
+    });
+  }
+
+  function renderProfile() {
+    profileGeometry = UsageChart.drawProfile(elements.profileChart, analysis ? analysis.byHour : null, profileHover);
+    if (!analysis) {
+      elements.profileReadout.textContent = "";
+      return;
+    }
+    if (profileHover == null) {
+      elements.profileReadout.textContent = "Point at an hour to compare weekdays and weekends.";
+      return;
+    }
+    const hour = String(profileHover).padStart(2, "0") + ":00";
+    elements.profileReadout.textContent = hour
+      + ": weekdays " + formatKwh(analysis.byHour.weekday[profileHover], 2)
+      + ", weekends " + formatKwh(analysis.byHour.weekend[profileHover], 2);
+  }
+
+  function renderAnalysis() {
+    if (!data) {
+      analysis = null;
+      profileHover = null;
+      elements.analysis.hidden = true;
+      return;
+    }
+    profileHover = null;
+    analysis = EnergyAnalysis.analyzeUsage(data);
+    const report = EnergyAnalysis.describeUsage(analysis, { assumedCalendar: !data.hasTimestamps });
+    elements.analysis.hidden = false;
+    fillParagraphs(elements.analysisNarrative, report.paragraphs);
+    fillStats(elements.analysisStats, report.stats);
+    elements.profileCaption.textContent = report.profile.caption;
+    elements.profileChart.setAttribute("aria-label", report.profile.ariaLabel);
+    elements.solarVerdict.className = "verdict verdict-" + report.solar.verdict;
+    elements.solarVerdict.textContent = report.solar.verdictLabel;
+    fillParagraphs(elements.solarText, report.solar.paragraphs);
+    elements.spikeSummary.textContent = report.spikes.summary;
+    elements.spikeList.replaceChildren();
+    report.spikes.items.forEach((item) => {
+      const row = document.createElement("li");
+      const title = document.createElement("p");
+      title.className = "spike-title";
+      title.textContent = item.title;
+      const meta = document.createElement("p");
+      meta.className = "spike-meta";
+      meta.textContent = item.meta;
+      const cause = document.createElement("p");
+      cause.className = "cause";
+      cause.textContent = item.cause;
+      row.append(title, meta, cause);
+      elements.spikeList.appendChild(row);
+    });
+    renderProfile();
   }
 
   function loadText(text, name) {
     const parsed = EnergyIntervals.parseIntervalsCsv(text);
     if (parsed.error) {
-      const kept = data ? " The chart still shows " + fileName + "." : "";
+      const kept = data ? " The report still shows " + fileName + "." : "";
       showMessages([{ kind: "error", text: name + ": " + parsed.error + kept }]);
       return;
     }
@@ -138,7 +352,8 @@
     showMessages(parsed.notes.map((note) => ({ kind: "warning", text: note })));
     renderSummary();
     buildRanges();
-    setView(0, data.count, "0");
+    showYear();
+    renderAnalysis();
   }
 
   function loadFile(file) {
@@ -178,84 +393,102 @@
   });
 
   elements.rangeSelect.addEventListener("change", () => {
-    if (!data || elements.rangeSelect.value === "zoom") return;
-    const range = ranges[Number(elements.rangeSelect.value)];
-    setView(range.start, range.end, elements.rangeSelect.value);
+    if (!data || elements.rangeSelect.value === "day") return;
+    const index = Number(elements.rangeSelect.value);
+    if (index === 0) showYear();
+    else showMonth(index);
   });
+
+  elements.chartBack.addEventListener("click", goUp);
 
   function pointerX(event) {
     return event.clientX - elements.chart.getBoundingClientRect().left;
   }
 
-  elements.chart.addEventListener("pointerdown", (event) => {
-    if (!data || event.button !== 0) return;
-    dragStartX = pointerX(event);
-    elements.chart.setPointerCapture(event.pointerId);
-  });
-
   elements.chart.addEventListener("pointermove", (event) => {
-    if (!data) return;
+    if (!data || !geometry) return;
     const index = UsageChart.indexAtX(geometry, pointerX(event));
-    if (dragStartX != null) {
-      view.brushStart = UsageChart.indexAtX(geometry, dragStartX);
-      view.brushEnd = index;
-    }
+    if (index === view.hoverIndex) return;
     view.hoverIndex = index;
     renderChart();
   });
 
-  function finishDrag(event) {
-    if (dragStartX == null) return;
-    const startIndex = UsageChart.indexAtX(geometry, dragStartX);
-    const endIndex = UsageChart.indexAtX(geometry, pointerX(event));
-    dragStartX = null;
-    view.brushStart = null;
-    view.brushEnd = null;
-    if (startIndex == null || endIndex == null || Math.abs(endIndex - startIndex) < MIN_ZOOM_HOURS) {
-      renderChart();
-      return;
-    }
-    const start = Math.min(startIndex, endIndex);
-    const end = Math.max(startIndex, endIndex) + 1;
-    const matchingRange = ranges.findIndex((range) => range.start === start && range.end === end);
-    setView(start, end, matchingRange >= 0 ? String(matchingRange) : "zoom");
-  }
-
-  elements.chart.addEventListener("pointerup", finishDrag);
-  elements.chart.addEventListener("pointercancel", () => {
-    dragStartX = null;
-    view.brushStart = null;
-    view.brushEnd = null;
-    renderChart();
-  });
-
   elements.chart.addEventListener("pointerleave", () => {
-    if (dragStartX != null) return;
+    if (view.hoverIndex == null) return;
     view.hoverIndex = null;
     renderChart();
   });
 
-  elements.chart.addEventListener("dblclick", () => {
-    if (data) setView(0, data.count, "0");
+  elements.chart.addEventListener("click", (event) => {
+    if (!data || !geometry) return;
+    drill(UsageChart.indexAtX(geometry, pointerX(event)));
   });
 
   elements.chart.addEventListener("keydown", (event) => {
-    if (!data) return;
-    const stepSize = event.shiftKey ? 24 : 1;
-    let index = view.hoverIndex == null ? view.start : view.hoverIndex;
-    if (event.key === "ArrowRight") index += stepSize;
-    else if (event.key === "ArrowLeft") index -= stepSize;
-    else if (event.key === "Escape") {
-      setView(0, data.count, "0");
+    if (!data || !geometry || !geometry.bars.length) return;
+    const last = geometry.bars.length - 1;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      drill(view.hoverIndex);
       return;
-    } else return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      goUp();
+      return;
+    }
+    let index = view.hoverIndex;
+    if (event.key === "ArrowRight") index = index == null ? 0 : index + 1;
+    else if (event.key === "ArrowLeft") index = index == null ? last : index - 1;
+    else if (event.key === "Home") index = 0;
+    else if (event.key === "End") index = last;
+    else return;
     event.preventDefault();
-    view.hoverIndex = Math.min(Math.max(index, view.start), view.end - 1);
+    view.hoverIndex = Math.min(Math.max(index, 0), last);
     renderChart();
   });
 
-  window.addEventListener("resize", renderChart);
-  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderChart);
+  function profilePointerX(event) {
+    return event.clientX - elements.profileChart.getBoundingClientRect().left;
+  }
+
+  elements.profileChart.addEventListener("pointermove", (event) => {
+    if (!analysis || !profileGeometry) return;
+    const index = UsageChart.indexAtX(profileGeometry, profilePointerX(event));
+    if (index === profileHover) return;
+    profileHover = index;
+    renderProfile();
+  });
+
+  elements.profileChart.addEventListener("pointerleave", () => {
+    if (profileHover == null) return;
+    profileHover = null;
+    renderProfile();
+  });
+
+  elements.profileChart.addEventListener("keydown", (event) => {
+    if (!analysis || !profileGeometry) return;
+    const last = 23;
+    let index = profileHover;
+    if (event.key === "ArrowRight") index = index == null ? 0 : index + 1;
+    else if (event.key === "ArrowLeft") index = index == null ? last : index - 1;
+    else if (event.key === "Home") index = 0;
+    else if (event.key === "End") index = last;
+    else return;
+    event.preventDefault();
+    profileHover = Math.min(Math.max(index, 0), last);
+    renderProfile();
+  });
+
+  window.addEventListener("resize", () => {
+    renderChart();
+    renderProfile();
+  });
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    renderChart();
+    renderProfile();
+  });
 
   renderChart();
+  renderAnalysis();
 })();
